@@ -3,16 +3,57 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>MSE Player (local only)</title>
+<title>MSE Player (center, autoplay, fullscreen)</title>
 <style>
-  html,body { height:100%; margin:0; background:#000; }
-  #wrap { height:100vh; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-  video-stream { max-width:100%; max-height:100%; width:auto; height:auto; display:block; }
-  #status { position:fixed; left:12px; bottom:12px; padding:8px 10px; background:rgba(0,0,0,.6);
-            color:#fff; font-family:monospace; font-size:13px; border-radius:6px; z-index:9999; pointer-events:none; }
-  #error { position:fixed; top:12px; left:50%; transform:translateX(-50%); background:#2b2b2b; color:#ffdddd;
-           padding:10px 14px; border-radius:6px; font-family:sans-serif; font-size:14px; z-index:10000;
-           display:none; max-width:90vw; word-break:break-word; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: #000;
+  }
+  #wrap {
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: black;
+    overflow: hidden;
+  }
+  video-stream {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: block;
+  }
+  #status {
+    position: fixed;
+    left: 12px;
+    bottom: 12px;
+    padding: 8px 10px;
+    background: rgba(0,0,0,0.6);
+    color: #fff;
+    font-family: monospace;
+    font-size: 13px;
+    border-radius: 6px;
+    z-index: 9999;
+    pointer-events: none;
+  }
+  #error {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #2b2b2b;
+    color: #ffdddd;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-family: sans-serif;
+    font-size: 14px;
+    z-index: 10000;
+    display: none;
+    max-width: 90vw;
+    word-break: break-word;
+  }
 </style>
 </head>
 <body>
@@ -22,91 +63,232 @@
 
 <script type="module">
 (async () => {
-  const status = m => { const s=document.getElementById('status'); s.textContent=m; console.log('[player]',m); };
-  const showError = m => { const e=document.getElementById('error'); e.textContent=m; e.style.display='block'; console.error('[player]',m); };
+  const status = msg => {
+    const s = document.getElementById('status');
+    s.textContent = msg;
+    console.log('[player]', msg);
+  };
+  const showError = msg => {
+    const e = document.getElementById('error');
+    e.textContent = msg;
+    e.style.display = 'block';
+    console.error('[player]', msg);
+  };
 
-  status('Memuat ./js/video-stream.js ...');
-  try {
-    await import('./js/video-stream.js');
-    status('Script lokal berhasil dimuat');
-  } catch (err) {
-    // Tampilkan pesan yang sangat spesifik, agar tahu file mana yang gagal
-    console.error('Import error detail:', err);
-    showError('Gagal memuat ./js/video-stream.js — ' + (err && err.message ? err.message : err) +
-              '\n\nPeriksa: (1) file ada di folder js/ ?, (2) isi file bukan HTML 404 ?, (3) tidak ada typo JavaScript ?');
+  // ---- Import fallback (file lokal dulu, baru eksternal) ----
+  async function importPairs(pairs) {
+    for (const pair of pairs) {
+      try {
+        for (const u of pair) {
+          if (!u) continue;
+          await import(u);
+        }
+        status('Loaded player scripts');
+        return true;
+      } catch (err) {
+        console.warn('Import failed for', pair, err);
+      }
+    }
+    return false;
+  }
+
+  const pairs = [
+    ['./js/video-stream.js', './js/video-rtc.js'],
+    [
+      location.origin + location.pathname.replace(/\/[^/]*$/, '/') + 'js/video-stream.js',
+      location.origin + location.pathname.replace(/\/[^/]*$/, '/') + 'js/video-rtc.js'
+    ],
+    ['https://kertrtc.etnvps.click/video-stream.js', 'https://kertrtc.etnvps.click/video-rtc.js'],
+    ['https://alexxit.github.io/go2rtc/video-stream.js']
+  ];
+
+  status('Loading player scripts...');
+  const ok = await importPairs(pairs);
+  if (!ok) {
+    showError('Gagal memuat script player. Pastikan file js ada di ./js/ atau server sumber dapat diakses (CORS/TLS).');
+    status('script load failed');
     return;
   }
 
-  // --- parsing hash (sama seperti sebelumnya) ---
-  let raw;
-  try { raw = decodeURIComponent(location.hash.slice(1) || ''); } catch { raw = location.hash.slice(1) || ''; }
-  if (!raw) { status('Masukkan URL di hash, mis. #wss://host/stream/api/ws?src=cam'); return; }
+  // ---- Parse hash ----
+  let raw = location.hash.slice(1) || '';
+  try { raw = decodeURIComponent(raw); } catch (e) { /* biarkan apa adanya */ }
 
-  let streams = [], modes = [], baseForApi = null;
-  if (raw.startsWith('wss://') || raw.startsWith('ws://')) {
-    streams = [raw]; modes = ['mse'];
-  } else if ((raw.startsWith('http://') || raw.startsWith('https://')) && raw.includes('stream.html')) {
-    const u = new URL(raw); baseForApi = u.origin;
-    streams = u.searchParams.getAll('src'); modes = u.searchParams.getAll('mode');
-    if (!streams.length && u.searchParams.get('src')) streams = [u.searchParams.get('src')];
-    if (!modes.length) modes = [''];
-    while (modes.length < streams.length) modes.push(modes[0] || '');
-    while (streams.length < modes.length) streams.push(streams[0] || '');
-  } else if (raw.includes('src=')) {
-    const p = new URLSearchParams(raw);
-    streams = p.getAll('src'); modes = p.getAll('mode');
-    if (!streams.length && p.get('src')) streams = [p.get('src')];
-    if (!modes.length) modes = ['mse'];
-  } else {
-    streams = [raw]; modes = ['mse']; baseForApi = 'https://kertrtc.etnvps.click';
+  if (!raw) {
+    status('Masukkan URL stream di hash (#). Contoh: #wss://server/stream/api/ws?src=cam14');
+    return;
+  }
+
+  let streams = [];
+  let modes = [];
+  let baseForApi = null;
+
+  try {
+    if (raw.startsWith('wss://') || raw.startsWith('ws://')) {
+      streams = [raw];
+      modes = ['mse'];
+      status('Detected direct WSS — akan pakai mode=mse');
+    } else if ((raw.startsWith('http://') || raw.startsWith('https://')) && raw.includes('stream.html')) {
+      const u = new URL(raw);
+      baseForApi = u.origin;
+      const params = u.searchParams;
+      streams = params.getAll('src');
+      modes   = params.getAll('mode');
+      if (streams.length === 0 && params.get('src')) streams = [params.get('src')];
+      if (modes.length === 0) modes = [''];
+      while (modes.length < streams.length) modes.push(modes[0] || '');
+      while (streams.length < modes.length) streams.push(streams[0] || '');
+      status('Detected stream.html format -> src: ' + streams.join(','));
+    } else if (raw.includes('src=')) {
+      const params = new URLSearchParams(raw);
+      streams = params.getAll('src');
+      modes   = params.getAll('mode');
+      if (streams.length === 0 && params.get('src')) streams = [params.get('src')];
+      if (modes.length === 0) modes = ['mse'];
+      status('Detected query style hash -> src: ' + streams.join(','));
+    } else {
+      streams = [raw];
+      modes = ['mse'];
+      baseForApi = 'https://kertrtc.etnvps.click';
+      status('Detected plain src; assuming origin kertrtc.etnvps.click and mode=mse');
+    }
+  } catch (e) {
+    showError('Parsing hash gagal: ' + e.message);
+    return;
   }
 
   const wrap = document.getElementById('wrap');
 
+  // ---- Uji cepat konektivitas WSS (informatif) ----
   async function testWSS(url, timeout = 5000) {
     return new Promise(resolve => {
-      let done = false, ws;
-      try { ws = new WebSocket(url); } catch (e) { resolve({ ok:false, err:e.message }); return; }
-      const t = setTimeout(() => { if (!done) { done = true; try{ws.close();}catch{} resolve({ ok:false, err:'timeout' }); } }, timeout);
-      ws.onopen = () => { if (!done) { done = true; clearTimeout(t); ws.close(); resolve({ ok:true }); } };
-      ws.onerror = () => { if (!done) { done = true; clearTimeout(t); resolve({ ok:false, err:'onerror' }); } };
+      let done = false;
+      let ws;
+      try {
+        ws = new WebSocket(url);
+      } catch (err) {
+        resolve({ ok: false, err: err.message });
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          try { ws.close(); } catch (e) {}
+          resolve({ ok: false, err: 'timeout' });
+        }
+      }, timeout);
+      ws.onopen = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          ws.close();
+          resolve({ ok: true });
+        }
+      };
+      ws.onerror = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve({ ok: false, err: 'onerror' });
+        }
+      };
     });
   }
 
+  // ---- Buat player untuk setiap stream ----
   for (let i = 0; i < streams.length; i++) {
-    let src = streams[i], mode = modes[i] || 'mse';
+    let s = streams[i];
+    let mode = modes[i] || '';
 
-    if (!(src.startsWith('wss://') || src.startsWith('ws://') || src.startsWith('http'))) {
-      src = (baseForApi || 'https://kertrtc.etnvps.click') + '/api/ws?src=' + encodeURIComponent(src);
+    let srcToUse = s;
+    if (!(s.startsWith('wss://') || s.startsWith('ws://') || s.startsWith('http://') || s.startsWith('https://'))) {
+      if (baseForApi) {
+        srcToUse = baseForApi + '/api/ws?src=' + encodeURIComponent(s);
+      } else {
+        srcToUse = 'https://kertrtc.etnvps.click/api/ws?src=' + encodeURIComponent(s);
+      }
+    } else if ((s.startsWith('http://') || s.startsWith('https://')) && s.includes('stream.html')) {
+      const u = new URL(s);
+      srcToUse = u.origin + '/api/ws?src=' + encodeURIComponent(u.searchParams.get('src') || '');
     }
 
-    status('Testing WSS: ' + src);
-    if (src.startsWith('wss://')) {
-      const r = await testWSS(src);
-      if (!r.ok) { showError('WSS gagal (' + r.err + '). Cek TLS/firewall/reverse-proxy server.'); status('WSS unreachable'); }
-      else status('WSS reachable, membuat player...');
+    if ((srcToUse.startsWith('wss://') || srcToUse.startsWith('ws://')) && !mode) mode = 'mse';
+    if (!mode) mode = 'mse';
+
+    status('Preparing player for: ' + srcToUse + ' (mode=' + mode + ')');
+
+    // Uji WSS sebelum membuat player (hanya jika URL berupa wss:// langsung)
+    if (srcToUse.startsWith('wss://')) {
+      status('Testing WSS connectivity...');
+      const res = await testWSS(srcToUse).catch(() => ({ ok: false }));
+      if (!res.ok) {
+        showError('Tidak bisa terhubung ke WSS: ' + (res.err || 'gagal koneksi') +
+          '. Periksa server, TLS (sertifikat), firewall, atau konfigurasi CORS/reverse-proxy.');
+        status('WSS unreachable');
+        // tetap lanjut membuat player agar user bisa lihat error di console
+      } else {
+        status('WSS reachable, membuat player...');
+      }
     }
 
+    // ---- Buat elemen video-stream ----
     const vid = document.createElement('video-stream');
-    vid.setAttribute('playsinline', ''); vid.setAttribute('autoplay', ''); vid.setAttribute('muted', '');
+    vid.setAttribute('playsinline', '');
+    vid.setAttribute('autoplay', '');
+    vid.setAttribute('muted', '');   // penting untuk autoplay
     vid.background = true;
-    try { vid.mode = mode; } catch {}
-    try { vid.src = src; } catch { vid.setAttribute('src', src); }
+
+    try { vid.mode = mode; } catch (e) { /* beberapa build hanya terima atribut */ }
+    try { vid.src = srcToUse; } catch (e) {
+      vid.setAttribute('src', srcToUse);
+    }
+
     wrap.appendChild(vid);
 
+    // ---- Fungsi play yang memaksa muted agar autoplay berhasil ----
     async function forcePlay(el) {
       let v = el.querySelector('video');
-      if (v) { v.muted = true; v.setAttribute('muted', ''); }
-      try { await (typeof el.play === 'function' ? el.play() : v && v.play()); status('playing'); }
-      catch (e) { status('Autoplay diblokir, klik play manual'); }
+      if (v) {
+        v.muted = true;
+        v.setAttribute('muted', '');
+      }
+      try {
+        if (typeof el.play === 'function') {
+          await el.play();
+          status('playing');
+        } else if (v) {
+          await v.play();
+          status('playing (inner)');
+        } else {
+          status('Player created; waiting for stream...');
+        }
+      } catch (err) {
+        console.warn('play failed, retry dengan muted', err);
+        if (v) {
+          v.muted = true;
+          try { await v.play(); status('playing (muted retry)'); return; } catch (e2) {}
+        }
+        status('Autoplay gagal; tekan play manual.');
+      }
     }
 
-    vid.addEventListener('playing', () => { document.getElementById('status').style.display = 'none'; });
+    // Sembunyikan status ketika sudah playing
+    vid.addEventListener('playing', () => {
+      document.getElementById('status').style.display = 'none';
+    });
     vid.addEventListener('loadeddata', () => status('data loaded'));
-    vid.addEventListener('error', ev => { console.error(ev); showError('Player error — cek console.'); });
+    vid.addEventListener('error', (ev) => {
+      console.error('video-stream error event', ev);
+      showError('Player error. Periksa console (F12) untuk detail. Kemungkinan WSS/JS/CORS/TLS.');
+      status('error');
+    });
 
+    // Coba play setelah elemen siap
     setTimeout(() => forcePlay(vid), 800);
-    setTimeout(() => { try { vid.requestFullscreen && document.fullscreenEnabled && vid.requestFullscreen(); } catch {} }, 1200);
+
+    // CATATAN: requestFullscreen otomatis DIHAPUS karena browser memblokirnya
+    // tanpa gesture pengguna (menyebabkan error "API can only be initiated by a user gesture").
+    // Pengguna tetap bisa masuk fullscreen via kontrol bawaan video player.
   }
 })();
 </script>
