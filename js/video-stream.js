@@ -1,5 +1,11 @@
-import {VideoRTC} from './video-rtc.js';
+import { VideoRTC } from './video-rtc.js';
 
+/**
+ * Extends VideoRTC dengan custom GUI.
+ * - Info panel (status + mode) di pojok kanan atas.
+ * - Video mengisi container dengan object-fit: contain (proporsi terjaga).
+ * - Video internal dipaksa muted agar autoplay berhasil.
+ */
 class VideoStream extends VideoRTC {
     set divMode(value) {
         const el = this.querySelector('.mode');
@@ -17,6 +23,7 @@ class VideoStream extends VideoRTC {
     }
 
     oninit() {
+        console.debug('stream.oninit');
         super.oninit();
 
         this.innerHTML = `
@@ -48,7 +55,7 @@ class VideoStream extends VideoRTC {
                 inset: 0;
                 width: 100%;
                 height: 100%;
-                object-fit: contain;   /* jaga proporsi, tidak meregangkan */
+                object-fit: contain;   /* jaga proporsi tanpa meregangkan */
                 background: #000;
             }
         </style>
@@ -61,7 +68,7 @@ class VideoStream extends VideoRTC {
         const info = this.querySelector('.info');
         if (info && this.video) this.insertBefore(this.video, info);
 
-        // Pastikan video internal muted agar autoplay berhasil
+        // Pastikan video internal muted agar autoplay diizinkan browser
         if (this.video) {
             this.video.muted = true;
             this.video.setAttribute('muted', '');
@@ -69,19 +76,23 @@ class VideoStream extends VideoRTC {
     }
 
     onconnect() {
+        console.debug('stream.onconnect');
         const result = super.onconnect();
         if (result) this.divMode = 'loading';
         return result;
     }
 
     ondisconnect() {
+        console.debug('stream.ondisconnect');
         super.ondisconnect();
     }
 
     onopen() {
+        console.debug('stream.onopen');
         const result = super.onopen();
 
         this.onmessage['stream'] = msg => {
+            console.debug('stream.onmessge', msg);
             switch (msg.type) {
                 case 'error':
                     this.divError = msg.value;
@@ -99,11 +110,14 @@ class VideoStream extends VideoRTC {
     }
 
     onclose() {
+        console.debug('stream.onclose');
         return super.onclose();
     }
 
     onpcvideo(ev) {
+        console.debug('stream.onpcvideo');
         super.onpcvideo(ev);
+
         if (this.pcState !== WebSocket.CLOSED) {
             this.divMode = 'RTC';
         }
